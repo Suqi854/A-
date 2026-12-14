@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "ashare-live-quotes",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A股行情：公开行情接口（腾讯/东财，任何客户端可用，含 Python 脚本）+ 已有A股实时行情App连接（ChatGPT/Codex，需访问权限）。读取报价、指数外围、K线、分时与主力资金。",
   "author": {
     "name": "Suqi854"

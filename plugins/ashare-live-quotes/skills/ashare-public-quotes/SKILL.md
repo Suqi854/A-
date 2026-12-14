@@ -1,6 +1,6 @@
 ---
 name: ashare-public-quotes
-description: 读取A股公开行情（腾讯财经、东方财富网页接口）：实时报价、主要指数与外围、日K、分时、主力资金。不需要私有App，Claude Code、Codex 或任何能运行 Python 或抓取网页的环境都能用。
+description: 读取A股公开行情（腾讯财经、东方财富网页接口）：公开报价、主要指数与外围、日K、分时、主力资金。不需要私有App，Claude Code、Codex 或任何能运行 Python 或抓取网页的环境都能用。
 ---
 
 # A股公开行情
@@ -12,14 +12,14 @@ description: 读取A股公开行情（腾讯财经、东方财富网页接口）
 脚本在本技能目录下，只用 Python 标准库：
 
 ```
-python scripts/quote.py quote 600519 000858   # 实时报价
+python scripts/quote.py quote 600519 000858   # 公开报价
 python scripts/quote.py market                # 指数 + 外围
 python scripts/quote.py kline 600519 120      # 前复权日K
 python scripts/quote.py minute 600519         # 分时
 python scripts/quote.py flow 600519 20        # 主力资金（日）
 ```
 
-加 `--json` 可以输出原始字段。代码可以写 6 位数字，6/5 开头会自动补成 sh，0/3 开头补成 sz；也可以直接写 `sh600519`。
+加 `--json` 可输出结构化字段。报价结果带来源、源时间、抓取时间和源年龄；`recent_unverified` 只表示源时间近，不代表已验证交易状态。部分代码未返回时仍保留已返回项，缺失项写入 stderr，退出码为 2。代码可以写 6 位数字，6/5 开头会自动补成 sh，0/3 开头补成 sz；也可以直接写 `sh600519`。
 
 ## 没有命令行时
 
@@ -35,7 +35,8 @@ python scripts/quote.py flow 600519 20        # 主力资金（日）
 
 ## 回答规范
 
-- 报出价格时，同时说明数据源的时间（报价第 30 个字段）。非交易时段显示的是最近一次收盘价，不能说成“实时”。
+- 报出价格时，同时说明数据源的时间（报价第 30 个字段）。用市场状态另外核对是否开市；即使源时间近，也不能仅凭它叫“实时”。非交易时段注明快照时间；覆盖不明不要推断是收盘价。
+- 日K每根标注 `adjustment`：`none` 是不复权回退，不得混作前复权；首根分时的增量、无证据的均价或重置/断点后的增量保留空值。
 - 主力资金是数据商按单笔金额统计的估算值，不等于真实主力意图。解释时把事实和推断分开说。
 - 接口失败或字段为空时，直接说明没有取到，不要编造数字。
 - 想要多因子评分、交易计划、选股结果时，请配合分析插件 [Suqi854/-A](https://github.com/Suqi854/-A) 的 `aq-engine` 或 `aq-terminal` 技能。

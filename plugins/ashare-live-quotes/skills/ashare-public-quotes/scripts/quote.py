@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A股公开行情读取（只用标准库）。数据源：腾讯财经、东方财富的公开网页接口。
 
-  python quote.py quote 600519 000858      实时报价（价格、涨跌、量比、换手、市盈、涨跌停价、五档）
+  python quote.py quote 600519 000858      公开报价（价格、涨跌、量比、换手、市盈、涨跌停价、五档）
   python quote.py market                   主要指数 + 外围市场
   python quote.py kline 600519 [120]       前复权日K（默认120根）
   python quote.py minute 600519            当日分时（价格、均价、每分钟量）
@@ -10,52 +10,103 @@
 加 --json 输出 JSON。只读行情，不涉及账户和交易。
 """
 import gzip
+import io
 import json
 import re
+import math
+from datetime import datetime, timedelta, timezone
 import sys
 import urllib.request
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36"
+MAX_BYTES = 2 * 1024 * 1024
+CN = timezone(timedelta(hours=8))
 INDICES = ["sh000001", "sz399001", "sz399006", "sh000300", "sh000016", "sh000688", "hkHSI", "usIXIC", "usDJI", "usINX"]
 
 
 def get(url, referer="https://finance.qq.com"):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer, "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=10) as r:
-        raw = r.read()
-        return gzip.decompress(raw) if r.headers.get("Content-Encoding") == "gzip" else raw
+        raw = r.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("数据源响应超出大小限制")
+        if r.headers.get("Content-Encoding") == "gzip":
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as packed:
+                raw = packed.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise ValueError("数据源解压响应超出大小限制")
+        return raw
 
 
 def code_of(c):
     c = c.strip().lower()
     if re.fullmatch(r"\d{6}", c):
-        return ("sh" if c[0] in "65" else "bj" if c[0] in "48" else "sz") + c
-    return c if not c.startswith(("hk", "us")) else c[:2] + c[2:].upper()
+        return ("bj" if c.startswith("920") or c[0] in "48" else "sh" if c[0] in "65" else "sz") + c
+    if re.fullmatch(r"(?:sh|sz|bj)\d{6}", c):
+        return c
+    if c in {i.lower() for i in INDICES if i.startswith(("hk", "us"))}:
+        return c[:2] + c[2:].upper()
+    raise ValueError("不支持的代码；请输入六位数字、带市场前缀的代码或 market 支持的外围指数")
 
 
 def f(x):
     try:
-        return float(x) if x not in ("", "-") else None
-    except ValueError:
+        v = float(x)
+        return v if math.isfinite(v) else None
+    except (TypeError, ValueError):
         return None
 
 
+def scaled(x, factor):
+    value = f(x)
+    return value * factor if value is not None else None
+
+
+def field(row, idx):
+    return f(row[idx]) if idx < len(row) else None
+
+
+def evidence(raw, mainland, fetched):
+    # Strictly identify only the timestamp format for mainland quotes.
+    stamp = None
+    if mainland and re.fullmatch(r"\d{14}", raw or ""):
+        try:
+            stamp = datetime.strptime(raw, "%Y%m%d%H%M%S").replace(tzinfo=CN)
+        except ValueError:
+            pass
+    elapsed = (fetched - stamp).total_seconds() if stamp else None
+    age = int(elapsed) if elapsed is not None and elapsed >= 0 else None
+    return {"source": "tencent", "source_timestamp": stamp.isoformat() if stamp else None,
+            "fetched_at": fetched.isoformat(timespec="seconds"),
+            "source_age_seconds": age,
+            "freshness": ("unknown" if age is None else "stale" if age > 120 else "recent_unverified")}
+
+
 def quotes(codes):
-    text = get("https://qt.gtimg.cn/q=" + ",".join(codes)).decode("gbk", "ignore")
+    if not 1 <= len(codes) <= 50:
+        raise ValueError("每次查询需提供 1–50 个代码")
+    text = get("https://qt.gtimg.cn/q=" + ",".join(codes)).decode("gbk", "replace")
+    fetched = datetime.now(CN)
+    wanted = {c.lower() for c in codes}
     out = {}
     for m in re.finditer(r'v_(\w+)="([^"]*)"', text):
         k, a = m.group(1), m.group(2).split("~")
-        if len(a) < 35:
+        if k.lower() not in wanted or len(a) < 35:
             continue
         q = {"code": k, "name": a[1], "price": f(a[3]), "prev": f(a[4]), "open": f(a[5]), "chg": f(a[31]),
              "pct": f(a[32]), "high": f(a[33]), "low": f(a[34]), "time": a[30]}
-        if not k.startswith(("hk", "us")):
-            q.update({"vol_shares": (f(a[6]) or 0) * 100, "amount_yuan": (f(a[37]) or 0) * 1e4, "turnover_pct": f(a[38]),
-                      "pe": f(a[39]), "amplitude_pct": f(a[43]), "float_mcap_yi": f(a[44]), "mcap_yi": f(a[45]),
-                      "pb": f(a[46]), "limit_up": f(a[47]), "limit_down": f(a[48]), "volume_ratio": f(a[49]),
-                      "avg_price": f(a[51]) if len(a) > 51 else None,
-                      "bid": [[f(a[9 + 2 * i]), f(a[10 + 2 * i])] for i in range(5)],
-                      "ask": [[f(a[19 + 2 * i]), f(a[20 + 2 * i])] for i in range(5)]})
+        if not q["name"].strip() or q["price"] is None or q["price"] <= 0:
+            continue
+        mainland = k.lower().startswith(("sh", "sz", "bj"))
+        q.update(evidence(a[30], mainland, fetched))
+        if mainland:
+            q.update({"vol_shares": scaled(a[6], 100), "amount_yuan": scaled(a[37], 1e4) if len(a) > 37 else None,
+                      "turnover_pct": field(a, 38), "pe": field(a, 39), "amplitude_pct": field(a, 43),
+                      "float_mcap_yi": field(a, 44), "mcap_yi": field(a, 45), "pb": field(a, 46),
+                      "limit_up": field(a, 47), "limit_down": field(a, 48), "volume_ratio": field(a, 49),
+                      "avg_price": field(a, 51),
+                      "bid": [[field(a, 9 + 2 * i), field(a, 10 + 2 * i)] for i in range(5)],
+                      "ask": [[field(a, 19 + 2 * i), field(a, 20 + 2 * i)] for i in range(5)]})
         out[k] = q
     return out
 
@@ -63,19 +114,31 @@ def quotes(codes):
 def kline(code, n=120):
     d = json.loads(get(f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{n},qfq"))
     node = d["data"][code]
-    return [{"date": r[0], "open": float(r[1]), "close": float(r[2]), "high": float(r[3]), "low": float(r[4]),
-             "vol_shares": float(r[5]) * 100} for r in (node.get("qfqday") or node.get("day") or [])]
+    rows = node.get("qfqday")
+    adjustment = "qfq" if rows else "none"
+    rows = rows or node.get("day") or []
+    return [{"date": r[0], "open": f(r[1]), "close": f(r[2]), "high": f(r[3]), "low": f(r[4]),
+             "vol_shares": scaled(r[5], 100), "source": "tencent", "adjustment": adjustment}
+            for r in rows if isinstance(r, list) and len(r) >= 6]
 
 
 def minute(code):
     d = json.loads(get("https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + code))
-    rows, last = [], 0.0
-    for s in d["data"][code]["data"]["data"]:
-        t, p, v, a = (s.split(" ") + ["0"])[:4]
-        v = float(v) * 100
-        rows.append({"t": t[:2] + ":" + t[2:], "price": float(p), "vol": max(v - last, 0),
-                     "avg": float(a) / v if v else float(p)})
-        last = v
+    rows, last = [], None
+    for line in d["data"][code]["data"]["data"]:
+        fields = line.split()
+        if len(fields) < 3 or not re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\d", fields[0]):
+            continue
+        t, price, volume = fields[:3]
+        volume = scaled(volume, 100)
+        if volume is not None and volume < 0:
+            volume = None
+        amount = f(fields[3]) if len(fields) > 3 else None
+        # No synthetic average, and no zero on resets or missing previous observations.
+        delta = volume - last if volume is not None and last is not None and volume >= last else None
+        rows.append({"t": t[:2] + ":" + t[2:], "price": f(price), "vol": delta,
+                     "avg": amount / volume if amount is not None and amount > 0 and volume else None})
+        last = volume if volume is not None and volume >= 0 else None
     return rows
 
 
@@ -86,6 +149,8 @@ def flow(code, n=20):
     out = []
     for s in (d.get("data") or {}).get("klines") or []:
         p = s.split(",")
+        if len(p) < 7:
+            continue
         out.append({"date": p[0], "main_net": f(p[1]), "small": f(p[2]), "mid": f(p[3]), "large": f(p[4]),
                     "xlarge": f(p[5]), "main_pct": f(p[6])})
     return out
@@ -97,7 +162,8 @@ def show(obj, as_json):
         return
     if isinstance(obj, dict):
         for q in obj.values():
-            print(f"{q['name']}({q['code']}) {q['price']} {q['pct']:+.2f}% 时间{q['time']}"
+            pct = f"{q['pct']:+.2f}%" if q.get("pct") is not None else "涨跌幅未知"
+            print(f"{q['name']}({q['code']}) {q['price']} {pct} 源时间{q['time']} / {q['freshness']}"
                   + (f" 量比{q.get('volume_ratio')} 换手{q.get('turnover_pct')}% 市盈{q.get('pe')} "
                      f"涨停{q.get('limit_up')} 跌停{q.get('limit_down')}" if "volume_ratio" in q else ""))
     else:
@@ -112,18 +178,40 @@ def main(argv):
         print(__doc__)
         return 1
     cmd, args = argv[0], argv[1:]
-    if cmd == "quote":
-        show(quotes([code_of(c) for c in args]), as_json)
-    elif cmd == "market":
-        show(quotes(INDICES), as_json)
-    elif cmd == "kline":
-        show(kline(code_of(args[0]), int(args[1]) if len(args) > 1 else 120), as_json)
-    elif cmd == "minute":
-        show(minute(code_of(args[0])), as_json)
-    elif cmd == "flow":
-        show(flow(code_of(args[0]), int(args[1]) if len(args) > 1 else 20), as_json)
-    else:
-        print(__doc__)
+    try:
+        if cmd in ("quote", "market"):
+            if cmd == "market" and args:
+                raise ValueError("market 不接受额外参数")
+            codes = list(dict.fromkeys(code_of(c) for c in args)) if cmd == "quote" else INDICES
+            result = quotes(codes)
+            received = {c.lower() for c in result}
+            missing = [c for c in codes if c.lower() not in received]
+            show(result, as_json)
+            if missing:
+                print("未返回：" + ", ".join(missing), file=sys.stderr)
+                return 2
+        elif cmd in ("kline", "minute", "flow"):
+            if not 1 <= len(args) <= (1 if cmd == "minute" else 2):
+                raise ValueError("请提供代码，并按命令要求填写条数")
+            code = code_of(args[0])
+            if not re.fullmatch(r"(?:sh|sz|bj)\d{6}", code):
+                raise ValueError("此命令仅支持境内代码")
+            if cmd == "flow" and code.startswith("bj"):
+                raise ValueError("资金流未验证北交所代码，拒绝映射到深市")
+            n = int(args[1]) if len(args) > 1 else (120 if cmd == "kline" else 20)
+            if not 1 <= n <= (600 if cmd == "kline" else 120):
+                raise ValueError("条数超出支持范围")
+            result = kline(code, n) if cmd == "kline" else minute(code) if cmd == "minute" else flow(code, n)
+            show(result, as_json)
+            if not result:
+                print("数据源未返回有效记录", file=sys.stderr)
+                return 2
+        else:
+            raise ValueError("未知命令")
+    except (ValueError, OSError, EOFError, KeyError, IndexError, TypeError) as exc:
+        print(f"未取得有效数据：{type(exc).__name__}" +
+              (f"（{exc}）" if type(exc) is ValueError and not isinstance(exc, json.JSONDecodeError) else ""),
+              file=sys.stderr)
         return 1
     return 0
 

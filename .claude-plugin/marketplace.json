@@ -11,7 +11,7 @@
       "name": "ashare-live-quotes",
       "source": "./plugins/ashare-live-quotes",
       "description": "A股公开行情：报价、指数外围、K线、分时、主力资金",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "category": "finance"
     }
   ]

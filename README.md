@@ -7,6 +7,12 @@
 | `ashare-public-quotes` | 腾讯财经和东方财富的公开接口；自带只用标准库的 `quote.py`，覆盖报价、指数外围、日K、分时、主力资金 | 任何客户端：Claude Code、Codex、能运行 Python 或抓取网页的环境 |
 | `ashare-quotes-connection` | 连接已有的「A股实时行情 App」 | 只适用于 ChatGPT / Codex，并且需要该 App 的访问权限 |
 
+## 0.2.1 更新
+
+- 公开报价区分源时间和抓取时间；未验证时段不写成实时。部分失败保留成功项。
+- 缺失的成交量、成交额、均价不补零；日线回退到不复权时明确标注。
+- 本地检查：`python -B -m unittest discover -s test -p 'test_public_quotes.py'`，以及 `node --test test/plugin-package.test.mjs`。
+
 ## 安装
 
 **Claude Code**
