@@ -4,6 +4,7 @@
   python quote.py quote 600519 000858      公开报价（价格、涨跌、量比、换手、市盈、涨跌停价、五档）
   python quote.py market                   主要指数 + 外围市场
   python quote.py kline 600519 [120]       前复权日K（默认120根）
+  python quote.py screen-bars 600519 [120]  选股原始日线包，另核交易日历
   python quote.py minute 600519            当日分时（价格、均价、每分钟量）
   python quote.py flow 600519 [20]         主力资金日度净额（超大单+大单）
 
@@ -122,6 +123,30 @@ def kline(code, n=120):
             for r in rows if isinstance(r, list) and len(r) >= 6]
 
 
+def screen_bars(code, n=120):
+    """A new, explicit raw endpoint. Completion determined against the user's dated calendar downstream."""
+    if not re.fullmatch(r"(?:sh(?:60[0135]|688)|sz(?:00[0123]|30[01]))[0-9]{3}", code):
+        raise ValueError("仅接受明确沪深股票代码")
+    if not 65 <= n <= 600:
+        raise ValueError("日线窗口应在65至600之间")
+    start = datetime.now(CN)
+    raw = json.loads(get(f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{n},"))
+    rows = raw["data"][code]["day"]
+    received = datetime.now(CN)
+    bars = []
+    for r in rows:
+        day = datetime.strptime(r[0], "%Y-%m-%d").date()
+        if day > start.date() or (day == start.date() and start.strftime("%H%M%S") <= "153003"):
+            continue
+        bars.append(dict(date=r[0],open=f(r[1]),close=f(r[2]),high=f(r[3]),low=f(r[4]),
+                         volume_shares=scaled(r[5],100),action=len(r)>6,complete=True))
+    if not bars:
+        raise ValueError("没有原始日线")
+    return dict(symbol=code,interval="1d",source="tencent",adjustment="none",bars=bars,
+                started_at=start.isoformat(),fetched_at=received.isoformat(),calendar_basis="downstream",
+                source_finality="unknown",cache={"used":False})
+
+
 def minute(code):
     d = json.loads(get("https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + code))
     rows, last = [], None
@@ -179,6 +204,11 @@ def main(argv):
         return 1
     cmd, args = argv[0], argv[1:]
     try:
+        if cmd == "screen-bars":
+            if len(args) not in (1,2):
+                raise ValueError("screen-bars 代码 [条数]")
+            print(json.dumps(screen_bars(code_of(args[0]),int(args[1]) if len(args)>1 else 120),ensure_ascii=False))
+            return 0
         if cmd in ("quote", "market"):
             if cmd == "market" and args:
                 raise ValueError("market 不接受额外参数")

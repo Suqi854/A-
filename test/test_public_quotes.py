@@ -82,5 +82,20 @@ class PublicQuotesTests(unittest.TestCase):
             get.assert_not_called()
 
 
+
+class RawDaily(unittest.TestCase):
+    def test_raw(self):
+        raw={"data":{"sz002119":{"day":[["2020-01-02","1","1.1","1.2","0.9","77"]]}}}
+        with patch.object(q,'get',return_value=json.dumps(raw)):
+            a=q.screen_bars('sz002119')
+            self.assertEqual(a['bars'][0]['volume_shares'],7700)
+            self.assertEqual(a['adjustment'],'none')
+            self.assertEqual(a['calendar_basis'],'downstream')
+    def test_refuse_adjusted(self):
+        raw={"data":{"sz002119":{"qfqday":[]}}}
+        with patch.object(q,'get',return_value=json.dumps(raw)):
+            self.assertRaises(KeyError,q.screen_bars,'sz002119')
+        self.assertRaises(ValueError,q.screen_bars,'sh000300')
+        self.assertRaises(ValueError,q.screen_bars,'sz002119',1)
 if __name__ == "__main__":
     unittest.main()
